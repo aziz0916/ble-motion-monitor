@@ -1,0 +1,312 @@
+{
+  "name": "BLE Motion Monitor - 通知補送",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "id": "4cd24bce-793f-437b-812c-6d0ff0693b0a",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH candidate AS (\n  SELECT id\n  FROM sensor_events\n  WHERE notification_status = 'pending'\n    AND button = 1\n    AND COALESCE(notification_attempts, 0) < 3\n    AND (\n      notification_first_attempt_at IS NULL\n      OR notification_first_attempt_at > clock_timestamp() - INTERVAL '23 hours'\n    )\n  ORDER BY \"createdAt\" ASC, id ASC\n  FOR UPDATE SKIP LOCKED\n  LIMIT 1\n)\nUPDATE sensor_events AS event\nSET notification_status = 'processing',\n    notification_started_at = clock_timestamp(),\n    notification_claim_id = gen_random_uuid()::text,\n    line_retry_key = COALESCE(event.line_retry_key, gen_random_uuid()::text),\n    notification_first_attempt_at =\n      COALESCE(event.notification_first_attempt_at, clock_timestamp()),\n    notification_attempts = COALESCE(event.notification_attempts, 0) + 1\nFROM candidate\nWHERE event.id = candidate.id\nRETURNING\n  event.id,\n  event.sensor_id,\n  event.boot_id,\n  event.event_id,\n  event.motion,\n  event.button,\n  event.version,\n  event.notification_status,\n  event.notification_started_at,\n  event.notification_claim_id,\n  event.line_retry_key,\n  event.notification_first_attempt_at,\n  event.notification_attempts,\n  event.\"createdAt\";",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        416,
+        0
+      ],
+      "id": "159691ea-0730-4a3c-98f4-28932046f59c",
+      "name": "Execute a SQL query",
+      "credentials": {
+        "postgres": {
+          "id": "tfJDGNZdEecTSe5s",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.line.me/v2/bot/message/push",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Line-Retry-Key",
+              "value": "={{ $json.line_retry_key }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"to\": \"YOUR_LINE_USER_ID\",\n  \"messages\": [{\n    \"type\": \"text\",\n    \"text\": \"【感測器按鈕事件】\\n\"\n      + \"感測器編號：\" + $json.sensor_id + \"\\n\"\n      + \"啟動編號：\" + $json.boot_id + \"\\n\"\n      + \"事件編號：\" + $json.event_id + \"\\n\"\n      + \"狀態：按鈕已按下\"\n  }]\n} }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        832,
+        0
+      ],
+      "id": "cb86b43a-f7d3-4931-987e-c6ca144c3141",
+      "name": "HTTP Request",
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "1tF6tf1KHz7vcTkD",
+          "name": "Bearer Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE sensor_events\nSET notification_status = 'sent',\n    notification_started_at = NULL,\n    notification_claim_id = NULL\nWHERE id = $1\n  AND notification_status = 'processing'\n  AND notification_claim_id = $2\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [\n  $('Execute a SQL query').item.json.id,\n  $('Execute a SQL query').item.json.notification_claim_id\n] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1248,
+        -80
+      ],
+      "id": "670f4e76-5707-41aa-9a12-212f63a95969",
+      "name": "Execute a SQL query1",
+      "credentials": {
+        "postgres": {
+          "id": "tfJDGNZdEecTSe5s",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "367ab400-079a-4797-b08d-b1e6381a3b6b",
+              "leftValue": "={{ $json.statusCode === 200 ||\n   ($json.statusCode === 409 && !!$json.headers?.['x-line-accepted-request-id']) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1040,
+        0
+      ],
+      "id": "5b6f9ad7-0a0d-40b9-a2b6-8b222f968695",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE sensor_events\nSET notification_status = CASE\n      WHEN $3::integer BETWEEN 500 AND 599\n        AND COALESCE(notification_attempts, 0) < 3\n        AND notification_first_attempt_at >\n            clock_timestamp() - INTERVAL '23 hours'\n      THEN 'pending'\n      ELSE 'needs_review'\n    END,\n    notification_started_at = NULL,\n    notification_claim_id = NULL\nWHERE id = $1\n  AND notification_status = 'processing'\n  AND notification_claim_id = $2\nRETURNING id, notification_status, notification_attempts;",
+        "options": {
+          "queryReplacement": "={{ [\n  $('Execute a SQL query').item.json.id,\n  $('Execute a SQL query').item.json.notification_claim_id,\n  $('HTTP Request').item.json.statusCode\n] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1248,
+        96
+      ],
+      "id": "c6a19c4c-277b-4160-b7f0-06817c055ec3",
+      "name": "Execute a SQL query2",
+      "credentials": {
+        "postgres": {
+          "id": "tfJDGNZdEecTSe5s",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE sensor_events\nSET notification_status = 'needs_review',\n    notification_started_at = NULL,\n    notification_claim_id = NULL\nWHERE\n  (\n    notification_status = 'processing'\n    AND notification_started_at <\n        clock_timestamp() - INTERVAL '10 minutes'\n  )\n  OR\n  (\n    notification_status = 'pending'\n    AND (\n      COALESCE(notification_attempts, 0) >= 3\n      OR notification_first_attempt_at <=\n         clock_timestamp() - INTERVAL '23 hours'\n    )\n  );",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        208,
+        0
+      ],
+      "id": "c389235e-39e9-4f0e-962f-3f162be471ab",
+      "name": "Execute a SQL query3",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "tfJDGNZdEecTSe5s",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "ae83628b-75d5-4bb8-8a10-d8da2f33fbdd",
+              "leftValue": "={{ $json.id != null\n   && $json.sensor_id != null\n   && $json.boot_id != null\n   && $json.event_id != null\n   && $json.notification_status === 'processing'\n   && typeof $json.notification_claim_id === 'string'\n   && typeof $json.line_retry_key === 'string'\n   && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test($json.line_retry_key)\n}}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        608,
+        16
+      ],
+      "id": "15f5c3ba-cd06-4cc3-b99d-c26909b36360",
+      "name": "If1"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Execute a SQL query3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute a SQL query": {
+      "main": [
+        [
+          {
+            "node": "If1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Execute a SQL query1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Execute a SQL query2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute a SQL query3": {
+      "main": [
+        [
+          {
+            "node": "Execute a SQL query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If1": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "4620a5d5-f750-4748-b3e8-2b02e703e80c",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "dfac9d3d85a805e2ad819772e8bd33930f0b783525e8ac2dc8c10056e405f48e"
+  },
+  "id": "NYPBfLo7yX6MIhi3",
+  "tags": []
+}
